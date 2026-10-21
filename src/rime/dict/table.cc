@@ -268,6 +268,8 @@ bool Table::OnBuildFinish() {
     return false;
   }
   string_table_builder_->Dump(image, image_size);
+  // 字符串表通常是最大的一块，这里的 Allocate() 极易触发扩容并重新映射
+  metadata_ = Find<table::Metadata>(0);
   metadata_->string_table = image;
   metadata_->string_table_size = image_size;
   string_table_builder_.reset();
@@ -395,6 +397,8 @@ bool Table::BeginBuild(const Syllabary& syllabary,
   size_t syllable_id = 0;
   for (const string& syllable : syllabary)
     AddString(syllable, &syllabary_->at[syllable_id++], 0.0);
+  // 创建 syllabary 时可能已扩容并重新映射，重新取得 metadata 指针
+  metadata_ = Find<table::Metadata>(0);
   metadata_->syllabary = syllabary_;
   return true;
 }
@@ -404,6 +408,9 @@ bool Table::FinishBuild() {
     return false;
 
   // at last, complete the metadata
+  // OnBuildFinish() 可能扩容并重新映射；format 是文件头校验字段，
+  // 必须写入当前映射，否则文件将无法再次载入（invalid metadata）
+  metadata_ = Find<table::Metadata>(0);
   std::strncpy(metadata_->format, kTableFormatLatest,
                table::Metadata::kFormatMaxLength);
   return true;
@@ -425,6 +432,8 @@ bool Table::Build(const Syllabary& syllabary,
     LOG(ERROR) << "Error creating table index.";
     return false;
   }
+  // BuildIndex() 内部可能扩容并重新映射，重新取得 metadata 指针
+  metadata_ = Find<table::Metadata>(0);
   metadata_->index = index_;
   return true;
 }
@@ -440,6 +449,8 @@ table::HeadIndex* Table::BuildHeadIndex(const Vocabulary& entries,
   auto* index = CreateArray<table::HeadIndexNode>(num_syllables);
   if (!index)
     return nullptr;
+  // 后续分配可能扩容并重新映射，届时 index 失效，因此只保留偏移
+  const ptrdiff_t index_offset = OffsetOf(index);
 
   size_t begin = 0;
   while (begin < entries.entries.size()) {
@@ -463,18 +474,23 @@ table::HeadIndex* Table::BuildHeadIndex(const Vocabulary& entries,
       ++exact_end;
     }
 
-    auto& node = index->at[syllable_id];
-    if (!BuildEntryList(entries, begin, exact_end, &node.entries))
-      return nullptr;
+    {
+      auto* head_index = Rebase<table::HeadIndex>(index_offset);
+      if (!BuildEntryList(entries, begin, exact_end,
+                          &head_index->at[syllable_id].entries))
+        return nullptr;
+    }
     if (exact_end < group_end) {
       auto* next_level = BuildTrunkIndex(entries, exact_end, group_end, 1);
       if (!next_level)
         return nullptr;
-      node.next_level = reinterpret_cast<table::PhraseIndex*>(next_level);
+      // 上一次分配可能已使数组移动
+      Rebase<table::HeadIndex>(index_offset)->at[syllable_id].next_level =
+          reinterpret_cast<table::PhraseIndex*>(next_level);
     }
     begin = group_end;
   }
-  return index;
+  return Rebase<table::HeadIndex>(index_offset);
 }
 
 table::TrunkIndex* Table::BuildTrunkIndex(const Vocabulary& entries,
@@ -509,6 +525,8 @@ table::TrunkIndex* Table::BuildTrunkIndex(const Vocabulary& entries,
   auto* index = CreateArray<table::TrunkIndexNode>(num_groups);
   if (!index)
     return nullptr;
+  // 后续分配可能扩容并重新映射，届时 index 失效，因此只保留偏移
+  const ptrdiff_t index_offset = OffsetOf(index);
 
   size_t count = 0;
   for (size_t group_begin = begin; group_begin < end;) {
@@ -531,27 +549,37 @@ table::TrunkIndex* Table::BuildTrunkIndex(const Vocabulary& entries,
       ++exact_end;
     }
 
-    auto& node = index->at[count++];
-    node.key = key;
-    if (!BuildEntryList(entries, group_begin, exact_end, &node.entries))
-      return nullptr;
-    if (exact_end < group_end) {
-      if (depth + 1 < Code::kIndexCodeMaxLength) {
-        auto* next_level =
-            BuildTrunkIndex(entries, exact_end, group_end, depth + 1);
-        if (!next_level)
-          return nullptr;
-        node.next_level = reinterpret_cast<table::PhraseIndex*>(next_level);
-      } else {
-        auto* tail = BuildTailIndex(entries, exact_end, group_end);
-        if (!tail)
-          return nullptr;
-        node.next_level = reinterpret_cast<table::PhraseIndex*>(tail);
+    const size_t node_pos = count++;
+    {
+      auto* trunk_index = Rebase<table::TrunkIndex>(index_offset);
+      if (!BuildEntryList(entries, group_begin, exact_end,
+                          &trunk_index->at[node_pos].entries)) {
+        return nullptr;
       }
+      // BuildEntryList() 内部可能扩容并重新映射
+      Rebase<table::TrunkIndex>(index_offset)->at[node_pos].key = key;
+    }
+    if (exact_end < group_end) {
+      table::PhraseIndex* next_level = nullptr;
+      if (depth + 1 < Code::kIndexCodeMaxLength) {
+        auto* next_level_index =
+            BuildTrunkIndex(entries, exact_end, group_end, depth + 1);
+        if (!next_level_index)
+          return nullptr;
+        next_level = reinterpret_cast<table::PhraseIndex*>(next_level_index);
+      } else {
+        auto* tail_index = BuildTailIndex(entries, exact_end, group_end);
+        if (!tail_index)
+          return nullptr;
+        next_level = reinterpret_cast<table::PhraseIndex*>(tail_index);
+      }
+      // 上一次分配可能已使数组移动
+      Rebase<table::TrunkIndex>(index_offset)->at[node_pos].next_level =
+          next_level;
     }
     group_begin = group_end;
   }
-  return index;
+  return Rebase<table::TrunkIndex>(index_offset);
 }
 
 table::TailIndex* Table::BuildTailIndex(const Vocabulary& entries,
@@ -565,6 +593,8 @@ table::TailIndex* Table::BuildTailIndex(const Vocabulary& entries,
   auto* index = CreateArray<table::LongEntry>(end - begin);
   if (!index)
     return nullptr;
+  // 后续分配可能扩容并重新映射，届时 index 失效，因此只保留偏移
+  const ptrdiff_t index_offset = OffsetOf(index);
 
   for (size_t i = begin; i < end; ++i) {
     const auto& src = entries.entries[i];
@@ -572,15 +602,18 @@ table::TailIndex* Table::BuildTailIndex(const Vocabulary& entries,
       LOG(ERROR) << "code too short for table tail.";
       return nullptr;
     }
-    auto& dest = index->at[i - begin];
-    const size_t extra_code_length =
-        src.code_length - Code::kIndexCodeMaxLength;
-    dest.extra_code.size = extra_code_length;
-    dest.extra_code.at = Allocate<SyllableId>(extra_code_length);
-    if (!dest.extra_code.at) {
+    const size_t entry_pos = i - begin;
+    // 每个条目都要分配额外编码，这一步可能移动整个数组
+    auto* extra_code =
+        Allocate<SyllableId>(src.code_length - Code::kIndexCodeMaxLength);
+    if (!extra_code) {
       LOG(ERROR) << "Error creating code sequence; file size: " << file_size();
       return nullptr;
     }
+    auto* tail_index = Rebase<table::TailIndex>(index_offset);
+    auto& dest = tail_index->at[entry_pos];
+    dest.extra_code.size = src.code_length - Code::kIndexCodeMaxLength;
+    dest.extra_code.at = extra_code;
     std::copy(
         entries.codes.begin() + src.code_offset + Code::kIndexCodeMaxLength,
         entries.codes.begin() + src.code_offset + src.code_length,
@@ -588,7 +621,7 @@ table::TailIndex* Table::BuildTailIndex(const Vocabulary& entries,
     if (!BuildEntry(entries, src, &dest.entry))
       return nullptr;
   }
-  return index;
+  return Rebase<table::TailIndex>(index_offset);
 }
 
 bool Table::BuildEntryList(const Vocabulary& src,
@@ -597,13 +630,17 @@ bool Table::BuildEntryList(const Vocabulary& src,
                            List<table::Entry>* dest) {
   if (!dest || begin > end || end > src.entries.size())
     return false;
-  dest->size = end - begin;
+  // dest 位于映射区内，而下面的分配可能扩容并重新映射使其失效
+  const ptrdiff_t dest_offset = OffsetOf(dest);
   // Allocate even for an empty range to keep the legacy table layout.
-  dest->at = Allocate<table::Entry>(dest->size);
-  if (!dest->at) {
+  auto* entries = Allocate<table::Entry>(end - begin);
+  if (!entries) {
     LOG(ERROR) << "Error creating table entries; file size: " << file_size();
     return false;
   }
+  dest = Rebase<List<table::Entry>>(dest_offset);
+  dest->size = end - begin;
+  dest->at = entries;
   for (size_t i = begin; i < end; ++i) {
     if (!BuildEntry(src, src.entries[i], &dest->at[i - begin]))
       return false;
