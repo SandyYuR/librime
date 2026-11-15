@@ -10,6 +10,7 @@
 #include <boost/algorithm/string.hpp>
 #include <boost/scope_exit.hpp>
 #include <rime/common.h>
+#include <rime/context.h>
 #include <rime/language.h>
 #include <rime/schema.h>
 #include <rime/service.h>
@@ -152,11 +153,18 @@ bool UserDictEntryIterator::Next() {
 
 // UserDictionary members
 
+struct LearningRound {
+  const Context* context;
+  size_t transaction_id;
+  time_t started;
+};
+
 UserDictionary::UserDictionary(const string& name, an<Db> db)
     : name_(name), db_(db) {}
 
 UserDictionary::~UserDictionary() {
-  if (loaded()) {
+  // A surviving learner must still be able to undo the entire round.
+  if (loaded() && learning_round_.use_count() <= 1) {
     CommitPendingTransaction();
   }
 }
@@ -549,7 +557,42 @@ bool UserDictionary::NewTransaction() {
     return false;
   transaction_id_ = db->transaction_id();
   transaction_time_ = time(nullptr);
+  learning_round_.reset();
   return true;
+}
+
+bool UserDictionary::NewTransactionForCommit(const Context& context) {
+  auto db = As<Transactional>(db_);
+  if (!db || !loaded())
+    return false;
+  auto* slot = context.learning_round(db_.get());
+  if (slot && db->in_transaction()) {
+    auto round = slot->lock();
+    if (round && round->transaction_id == db->transaction_id()) {
+      transaction_id_ = round->transaction_id;
+      transaction_time_ = round->started;
+      learning_round_ = std::move(round);
+      return true;
+    }
+  }
+  if (!NewTransaction())
+    return false;
+  learning_round_ = New<LearningRound>(
+      LearningRound{&context, transaction_id_, transaction_time_});
+  if (slot)
+    *slot = learning_round_;
+  return true;
+}
+
+bool UserDictionary::RevertRecentTransactionForContext(const Context& context) {
+  return (!learning_round_ || learning_round_->context == &context) &&
+         RevertRecentTransaction();
+}
+
+bool UserDictionary::CommitPendingTransactionForContext(
+    const Context& context) {
+  return (!learning_round_ || learning_round_->context == &context) &&
+         CommitPendingTransaction();
 }
 
 bool UserDictionary::RevertRecentTransaction() {

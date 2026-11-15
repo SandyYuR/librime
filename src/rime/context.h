@@ -7,6 +7,7 @@
 #ifndef RIME_CONTEXT_H_
 #define RIME_CONTEXT_H_
 
+#include <cstdint>
 #include <rime/common.h>
 #include <rime/commit_history.h>
 #include <rime/composition.h>
@@ -14,7 +15,9 @@
 namespace rime {
 
 class Candidate;
+class Db;
 class KeyEvent;
+struct LearningRound;
 
 class RIME_DLL Context {
  public:
@@ -29,6 +32,9 @@ class RIME_DLL Context {
   ~Context() = default;
 
   bool Commit();
+  // Identity of the currently dispatched commit notification. Zero outside
+  // this context's Commit() notification.
+  uint64_t commit_id() const;
   string GetCommitText() const;
   string GetScriptText() const;
   Preedit GetPreedit() const;
@@ -123,6 +129,10 @@ class RIME_DLL Context {
   void UndoLastTabConstraint();
 
  private:
+  friend class UserDictionary;
+  // A slot for this database only for the duration of this commit notification.
+  weak<LearningRound>* learning_round(const Db* db) const;
+
   string GetSoftCursor() const;
 
   string input_;

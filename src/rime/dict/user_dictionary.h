@@ -43,6 +43,8 @@ class Schema;
 class Table;
 class Prism;
 class Db;
+class Context;
+struct LearningRound;
 struct SyllableGraph;
 struct DfsState;
 struct Ticket;
@@ -76,6 +78,11 @@ class RIME_DLL UserDictionary : public Class<UserDictionary, const Ticket&> {
   bool NewTransaction();
   bool RevertRecentTransaction();
   bool CommitPendingTransaction();
+
+  // Automatic learners sharing a DB join one transaction per Context::Commit.
+  bool NewTransactionForCommit(const Context& context);
+  bool RevertRecentTransactionForContext(const Context& context);
+  bool CommitPendingTransactionForContext(const Context& context);
 
   // Re-reads what the dictionary keeps from its db, after the db was changed
   // from outside (sync, merge, restore). The db caches its own records, so
@@ -113,9 +120,10 @@ class RIME_DLL UserDictionary : public Class<UserDictionary, const Ticket&> {
   hash_map<string, SyllableId> syllabary_;
   hash_map<SyllableId, string> rev_syllabary_;
   TickCount tick_ = 0;
-  // the transaction this dictionary opened last, and when
+  // The transaction this dictionary opened or joined, and when it began.
   size_t transaction_id_ = 0;
   time_t transaction_time_ = 0;
+  an<LearningRound> learning_round_;
 };
 
 class UserDictionaryComponent : public UserDictionary::Component {

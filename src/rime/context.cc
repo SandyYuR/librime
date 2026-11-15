@@ -5,7 +5,9 @@
 // 2011-05-08 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
+#include <atomic>
 #include <utility>
+#include <boost/scope_exit.hpp>
 #include <rime/candidate.h>
 #include <rime/context.h>
 #include <rime/menu.h>
@@ -15,9 +17,42 @@ namespace rime {
 
 const string kSelectedBeforeEditing = "selected_before_editing";
 
+namespace {
+
+std::atomic<uint64_t> next_commit_id{0};
+struct CommitDispatch {
+  const Context* context;
+  uint64_t id;
+  map<const Db*, weak<LearningRound>> rounds;
+};
+thread_local CommitDispatch* active_commit = nullptr;
+
+}  // namespace
+
+uint64_t Context::commit_id() const {
+  return active_commit && active_commit->context == this ? active_commit->id
+                                                         : 0;
+}
+
+weak<LearningRound>* Context::learning_round(const Db* db) const {
+  return commit_id() ? &active_commit->rounds[db] : nullptr;
+}
+
 bool Context::Commit() {
   if (!IsComposing())
     return false;
+  // Re-entering this context's commit dispatch can finish a transaction that
+  // still belongs to the outer notification, leaving only part of it undoable.
+  if (commit_id()) {
+    LOG(WARNING) << "ignoring a nested commit notification";
+    return false;
+  }
+  auto* previous = active_commit;
+  CommitDispatch dispatch{this, ++next_commit_id, {}};
+  active_commit = &dispatch;
+  BOOST_SCOPE_EXIT_ALL(previous) {
+    active_commit = previous;
+  };
   // notify the engine and interesting components
   commit_notifier_(this);
   // start over
