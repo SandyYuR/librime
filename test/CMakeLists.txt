@@ -23,7 +23,8 @@ if(TARGET rime-test-engine)
   list(REMOVE_ITEM rime_test_src ${memory_test_src})
   add_executable(rime_memory_test rime_test_main.cc ${memory_test_src})
   target_sources(rime_memory_test PRIVATE ${rime_plugins_objs})
-  target_link_libraries(rime_memory_test rime-test-engine
+  target_link_libraries(rime_memory_test
+    PRIVATE rime-test-engine
     ${GTEST_LIBRARIES})
   rime_setup_executable(rime_memory_test ${rime_test_output_dir})
   add_test(NAME rime_memory_test
