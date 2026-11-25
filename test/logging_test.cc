@@ -348,11 +348,12 @@ TEST_F(LoggingTest, VlogIsOffUntilEnabled) {
 TEST_F(LoggingTest, MirrorsErrorsToStderrWhenLoggingToFile) {
 #if !GTEST_HAS_STREAM_REDIRECTION
   GTEST_SKIP() << "stderr redirection is not supported";
-#elif defined(_WIN32)
+#else
+  std::string captured;
+#ifdef _WIN32
   // The built-in sink writes to the Win32 stderr handle, which gtest's
   // CRT-level capture does not intercept; redirect the handle instead.
   const fs::path capture_path = log_dir_ / "captured-stderr.txt";
-  std::string captured;
   {
     ScopedWin32Handle capture(
         ::CreateFileW(capture_path.wstring().c_str(), GENERIC_WRITE,
@@ -372,14 +373,12 @@ TEST_F(LoggingTest, MirrorsErrorsToStderrWhenLoggingToFile) {
     ::FlushFileBuffers(capture.get());
   }
   captured = ReadFile(capture_path);
-
-  EXPECT_EQ(std::string::npos, captured.find("info-not-mirrored"));
-  EXPECT_NE(std::string::npos, captured.find("error-mirrored"));
 #else
   testing::internal::CaptureStderr();
   LOG(INFO) << "info-not-mirrored";
   LOG(ERROR) << "error-mirrored";
-  const std::string captured = testing::internal::GetCapturedStderr();
+  captured = testing::internal::GetCapturedStderr();
+#endif
 
 #ifdef RIME_ALSO_LOG_TO_STDERR
   // every message is mirrored, not only errors
