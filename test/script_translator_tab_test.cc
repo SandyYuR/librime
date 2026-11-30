@@ -267,6 +267,20 @@ class Session {
     return api_->select_tab(session_, position, label.c_str(), span);
   }
 
+  bool ChangePage(int backward) {
+    return api_->change_page(session_, backward) != False;
+  }
+
+  // Whether the current page is the last one, as the menu reports it.
+  bool IsLastPage() {
+    bool last = true;
+    RIME_STRUCT(RimeContext, ctx);
+    if (api_->get_context(session_, &ctx))
+      last = ctx.menu.is_last_page != False;
+    api_->free_context(&ctx);
+    return last;
+  }
+
   bool SelectCandidate(const std::string& text) {
     int index = -1;
     RIME_STRUCT(RimeContext, ctx);
@@ -679,39 +693,102 @@ size_t CharacterCount(const std::string& text) {
 
 // "Single characters first" only reorders: once a word has been listed, no
 // single character may follow it.
+//
+// Candidates are displayed a page at a time. The first page is asked for once
+// the option is on; later pages are asked for after the first page has been
+// shown, and they still may not put a word above a single character.
+// A whole letter-pinyin input on the same schema: the bar is ordered like the
+// digit keypad (longest syllable first, alphabetical within a span) and the
+// one-key abbreviation of the typed initial still comes last, before the raw
+// key tab it used to be mixed with.
+TEST(ScriptTranslatorTab, LetterInputOrdersTabsAndKeepsAbbreviationLast) {
+  std::ofstream("tab_letter_test.schema.yaml") << R"YAML(# encoding: utf-8
+schema:
+  schema_id: tab_letter_test
+  name: tab letter test
+  version: "1"
+engine:
+  processors: [speller]
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz"
+  algebra:
+    - derive/(e)ng(.*)$/$1n$2/
+    - derive/(e)n([^g].*)?$/$1g$2/
+translator:
+  dictionary: dictionary_tab_test
+menu:
+  page_size: 20
+)YAML";
+  BuildDictionary("tab_letter_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_letter_test");
+  session.Type("sheng");
+  EXPECT_EQ(Describe(session.Tabs()), std::string("sheng:5|s:1"));
+
+  // The one-key tab stands for the syllables starting with it, as the tone
+  // digits do on a keypad: choosing "s" accepts it and the bar moves on to the
+  // rest of the input instead of disappearing.
+  EXPECT_TRUE(session.SelectTab(0, "s", 1));
+  EXPECT_EQ("sheng", session.Preedit());
+  const std::string after = Describe(session.Tabs());
+  EXPECT_FALSE(after.empty())
+      << "the bar keeps offering tabs after a selection";
+}
+
 TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
   std::ofstream("tab_plain_test.schema.yaml") << kPlainSchema;
   BuildDictionary("tab_plain_test.schema.yaml");
 
-  Session session;
-  session.Open("tab_plain_test");
-  session.Type(kShenXiao);
-  const std::string before = session.Candidates();
-  ASSERT_FALSE(before.empty());
-
-  session.SetOption("_single_first", true);
-  const std::string after = session.Candidates();
-  ASSERT_FALSE(after.empty());
-
-  bool seen_word = false;
-  size_t start = 0;
-  while (start <= after.size()) {
-    size_t end = after.find('|', start);
-    if (end == std::string::npos)
-      end = after.size();
-    const std::string text = after.substr(start, end - start);
-    if (CharacterCount(text) > 1) {
-      seen_word = true;
-    } else if (seen_word) {
-      ADD_FAILURE() << "single character after a word: " << after;
-      break;
+  auto check_order = [](const std::string& candidates) {
+    bool seen_word = false;
+    size_t start = 0;
+    while (start <= candidates.size()) {
+      size_t end = candidates.find('|', start);
+      if (end == std::string::npos)
+        end = candidates.size();
+      const std::string text = candidates.substr(start, end - start);
+      if (CharacterCount(text) > 1) {
+        seen_word = true;
+      } else if (seen_word) {
+        ADD_FAILURE() << "single character after a word: " << candidates;
+        break;
+      }
+      start = end + 1;
     }
-    start = end + 1;
-  }
+  };
+
+  Session first_page;
+  first_page.Open("tab_plain_test");
+  first_page.Type(kShenXiao);
+
+  const std::string before = first_page.Candidates();
+  ASSERT_FALSE(before.empty());
+  first_page.SetOption("_single_first", true);
+  const std::string after = first_page.Candidates();
+  ASSERT_FALSE(after.empty());
+  check_order(after);
 
   // Turning the option off restores the original order.
-  session.SetOption("_single_first", false);
-  EXPECT_EQ(before, session.Candidates());
+  first_page.SetOption("_single_first", false);
+  EXPECT_EQ(before, first_page.Candidates());
+
+  // Page through the rest of the stream: later pages are asked for after the
+  // first one has been shown, and they may not put a word above a single
+  // character either. A page may be short, so keep turning while there is one.
+  Session paged;
+  paged.Open("tab_plain_test");
+  paged.Type(kShenXiao);
+  paged.SetOption("_single_first", true);
+  std::string page = paged.Candidates();
+  for (int i = 0; i < 20 && !paged.IsLastPage(); ++i) {
+    ASSERT_TRUE(paged.ChangePage(1)) << page;
+    page = paged.Candidates();
+    ASSERT_FALSE(page.empty());
+    check_order(page);
+  }
 }
 
 // The option lasts for one composition only.

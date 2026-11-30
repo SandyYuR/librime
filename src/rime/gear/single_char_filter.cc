@@ -92,12 +92,17 @@ void SingleFirstTranslation::Fill() {
     if (!cand) {
       continue;
     }
-    if (unistrlen(cand->text()) == 1) {
+    // The text shown for the candidate, not the wrapper around it: a shadow
+    // comment candidate carries the same text as its genuine candidate.
+    if (unistrlen(Candidate::GetGenuineCandidate(cand)->text()) == 1) {
       ready_ = cand;
       return;
     }
     words_.push_back(cand);
   }
+  // A word is held back until every single character of the stream has been
+  // put in front of it, so no rendered page can show a word above a single
+  // character that comes later.
   if (!words_.empty()) {
     ready_ = words_.front();
     words_.pop_front();
@@ -108,10 +113,8 @@ an<Candidate> SingleFirstTranslation::Peek() {
   if (exhausted()) {
     return nullptr;
   }
-  Fill();
-  if (!ready_) {
-    set_exhausted(true);
-  }
+  // Only report: a peek may be asked repeatedly and must not keep reading the
+  // source, or the held-back words would be exposed before the stream ends.
   return ready_;
 }
 
@@ -119,11 +122,11 @@ bool SingleFirstTranslation::Next() {
   if (exhausted()) {
     return false;
   }
-  Fill();
-  ready_.reset();
   // The next candidate is found lazily; the stream is finished only when the
   // source and the held-back words have both run out.
-  if ((!translation_ || translation_->exhausted()) && words_.empty()) {
+  ready_.reset();
+  Fill();
+  if (!ready_) {
     set_exhausted(true);
   }
   return true;
