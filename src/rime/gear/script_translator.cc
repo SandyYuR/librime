@@ -7,6 +7,7 @@
 // 2011-07-10 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
+#include <cctype>
 #include <stack>
 #include <cmath>
 #include <boost/algorithm/string/join.hpp>
@@ -83,6 +84,16 @@ static string NormalizeT9TabLabel(const string& label);
 // Replay the deployed algebra while retaining the labels reached by a fuzzy
 // branch. Final keys can collide (e.g. qi/pi -> 74), so a set of final keys
 // alone cannot establish which syllable label a branch actually derives.
+// Spelling algebra often tags a syllable with a trailing tone digit and then
+// derives the same spelling without it (sf0 -> sf). That is the syllable's own
+// spelling, not a phonetic variant.
+static string StripTrailingDigits(const string& text) {
+  size_t end = text.size();
+  while (end > 0 && std::isdigit(static_cast<unsigned char>(text[end - 1])))
+    --end;
+  return text.substr(0, end);
+}
+
 class FuzzySpellingProjection : public Projection {
  public:
   bool Load(an<ConfigList> rules) {
@@ -112,8 +123,10 @@ class FuzzySpellingProjection : public Projection {
   // derive such as zuan -> zhuan must not supply a literal tab.
   bool SpellsLiterally(const string& syllable,
                        const set<int>& matched_spellings,
-                       Prism& prism) {
-    auto cached = literal_cache_.find(syllable);
+                       Prism& prism,
+                       bool letter_input = false) {
+    const string cache_key = (letter_input ? "L:" : "D:") + syllable;
+    auto cached = literal_cache_.find(cache_key);
     if (cached == literal_cache_.end()) {
       set<string> keys{syllable};
       for (auto& calculation : calculation_) {
@@ -134,14 +147,16 @@ class FuzzySpellingProjection : public Projection {
               (calculation->deletion() ||
                (spelling.properties.type == kNormalSpelling &&
                 !spelling.properties.is_correction &&
-                NormalizeT9TabLabel(key) ==
-                    NormalizeT9TabLabel(spelling.str)))) {
+                (NormalizeT9TabLabel(key) ==
+                     NormalizeT9TabLabel(spelling.str) ||
+                 (letter_input &&
+                  StripTrailingDigits(key) == spelling.str))))) {
             next.insert(spelling.str);
           }
         }
         keys.swap(next);
       }
-      cached = literal_cache_.emplace(syllable, std::move(keys)).first;
+      cached = literal_cache_.emplace(cache_key, std::move(keys)).first;
     }
     for (const auto& key : cached->second) {
       int spelling_id;
@@ -678,11 +693,9 @@ bool ScriptTranslator::UseLiteralTabLabels(const string& input,
   while (position < input.size() &&
          delimiters().find(input[position]) != string::npos)
     ++position;
-  if (position >= input.size() || input[position] < '0' ||
-      input[position] > '9')
-    return false;
-  const auto mapping = ParseAlgebraReverseMapping(engine_->schema()->config());
-  return mapping.count(input[position]) != 0;
+  // Digit keys and letter keys alike: the literal check replays the schema's
+  // algebra and does not depend on a key-to-letters table.
+  return position < input.size();
 }
 
 void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
@@ -694,18 +707,15 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
   if (start_pos >= input.length())
     return;
 
-  // Syllable tabs only help digit-key (T9) input, where several syllables
-  // share the same keys. Letter-key input is exact, so no tabs are offered.
-  // Decide from the syllable that starts at start_pos, not from the first
-  // character of the whole input: after a prefix is confirmed the cursor moves
-  // on, and a schema may mix digit and letter syllables. Delimiters are the
-  // ones configured by the schema.
+  // Syllable tabs are offered for digit keys and letter keys alike. The key
+  // that starts the syllable at start_pos is found past the schema's
+  // delimiters: after a prefix is confirmed the cursor moves on, and a schema
+  // may mix digit and letter syllables.
   size_t syllable_pos = start_pos;
   while (syllable_pos < input.length() &&
          delimiters().find(input[syllable_pos]) != string::npos)
     ++syllable_pos;
-  if (syllable_pos >= input.length() ||
-      !std::isdigit(static_cast<unsigned char>(input[syllable_pos])))
+  if (syllable_pos >= input.length())
     return;
 
   // Parse xlit algebra rules to build reverse mapping: target_char →
@@ -734,7 +744,14 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
   // filter still applies, but labels stay plain.
   auto* literal =
       UseLiteralTabLabels(input, start_pos) ? fuzzy_projection() : nullptr;
-  const bool t9_input = xlit_reverse.count(input[syllable_pos]) > 0;
+  const bool letter_input =
+      !std::isdigit(static_cast<unsigned char>(input[syllable_pos]));
+  // The key-to-letters table only describes digit keys. Letter keys can show
+  // up in it through unrelated xlit rules (tone marks, circled letters), so
+  // they never take the T9 paths below.
+  const bool t9_input =
+      std::isdigit(static_cast<unsigned char>(input[syllable_pos])) &&
+      xlit_reverse.count(input[syllable_pos]) > 0;
 
   auto build_tab_graph = [&](bool keep_unreachable) {
     auto graph = New<ScriptSyllabifier>(const_cast<ScriptTranslator*>(this),
@@ -777,7 +794,7 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
         continue;
       const bool spelled =
           literal ? literal->SpellsLiterally(decoded, typed_spellings,
-                                             *dict_->prism())
+                                             *dict_->prism(), letter_input)
                   : LabelSpelledByKeys(decoded, typed, xlit_reverse);
       if (spelled)
         return true;
@@ -793,7 +810,9 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
 
   // Check if the input character at start_pos has an xlit/derive mapping
   char first_input_char = input[start_pos];
-  bool first_char_has_xlit = xlit_reverse.count(first_input_char) > 0;
+  bool first_char_has_xlit =
+      std::isdigit(static_cast<unsigned char>(first_input_char)) &&
+      xlit_reverse.count(first_input_char) > 0;
 
   const size_t first_syllable_tab = tabs->size();
   map<string, size_t> seen;
@@ -816,8 +835,9 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
         single_code.push_back(syllable_id);
         vector<string> decoded;
         if (dict_->Decode(single_code, &decoded) && !decoded.empty()) {
-          if (literal && !literal->SpellsLiterally(decoded[0], typed_spellings,
-                                                   *dict_->prism()))
+          if (literal &&
+              !literal->SpellsLiterally(decoded[0], typed_spellings,
+                                        *dict_->prism(), letter_input))
             continue;
           string label = literal ? NormalizeT9TabLabel(decoded[0])
                                  : NormalizeTabLabel(decoded[0]);
@@ -861,6 +881,14 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
       tabs->emplace_back(
           InputTabEntry{first_char, 1, InputTabEntry::kRawInput});
     }
+  }
+
+  // Letter input that yields no syllable tab (a lone "b": the key only spells
+  // an initial, never a whole syllable) still shows the typed key itself, so
+  // the bar is not empty. Digit keys already get their raw-key tab above.
+  if (letter_input && tabs->size() == first_syllable_tab) {
+    tabs->emplace_back(InputTabEntry{string(1, first_input_char), 1,
+                                     InputTabEntry::kRawInput});
   }
 }
 

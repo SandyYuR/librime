@@ -6,6 +6,7 @@
 //
 #include <algorithm>
 #include <iterator>
+#include <utf8.h>
 #include <rime/filter.h>
 #include <rime/menu.h>
 #include <rime/translation.h>
@@ -25,21 +26,37 @@ void Menu::AddFilter(Filter* filter) {
 
 size_t Menu::Prepare(size_t requested) {
   DLOG(INFO) << "preparing " << requested << " candidates.";
-  while (candidates_.size() < requested && !result_->exhausted()) {
+  while (candidate_count() < requested && !result_->exhausted()) {
     if (auto cand = result_->Peek()) {
+      const size_t index = candidates_.size();
       candidates_.push_back(cand);
+      if (single_first_) {
+        const string& text = cand->text();
+        if (utf8::unchecked::distance(text.begin(), text.end()) == 1)
+          candidate_order_.push_back(index);
+        else
+          deferred_words_.push_back(index);
+      }
     }
+    // Filters such as uniquifier consult and can replace earlier source
+    // candidates during Next(). Store before advancing, as in the normal path,
+    // and retain indices so later merges are visible in the displayed menu.
     result_->Next();
   }
-  return candidates_.size();
+  if (single_first_ && result_->exhausted() && !deferred_words_.empty()) {
+    candidate_order_.insert(candidate_order_.end(), deferred_words_.begin(),
+                            deferred_words_.end());
+    deferred_words_.clear();
+  }
+  return candidate_count();
 }
 
 Page* Menu::CreatePage(size_t page_size, size_t page_no) {
   size_t start_pos = page_size * page_no;
   size_t end_pos = start_pos + page_size;
-  if (end_pos > candidates_.size()) {
+  if (end_pos > candidate_count()) {
     if (result_->exhausted())
-      end_pos = candidates_.size();
+      end_pos = candidate_count();
     else
       end_pos = Prepare(end_pos);
     if (start_pos >= end_pos)
@@ -51,21 +68,21 @@ Page* Menu::CreatePage(size_t page_size, size_t page_no) {
     return NULL;
   page->page_size = page_size;
   page->page_no = page_no;
-  page->is_last_page = result_->exhausted() && (end_pos == candidates_.size());
-  std::copy(candidates_.begin() + start_pos, candidates_.begin() + end_pos,
-            std::back_inserter(page->candidates));
+  page->is_last_page = result_->exhausted() && (end_pos == candidate_count());
+  for (size_t i = start_pos; i < end_pos; ++i)
+    page->candidates.push_back(GetCandidateAt(i));
   return page;
 }
 
 an<Candidate> Menu::GetCandidateAt(size_t index) {
-  if (index >= candidates_.size() && index >= Prepare(index + 1)) {
+  if (index >= candidate_count() && index >= Prepare(index + 1)) {
     return nullptr;
   }
-  return candidates_[index];
+  return candidates_[single_first_ ? candidate_order_[index] : index];
 }
 
 bool Menu::empty() const {
-  return candidates_.empty() && result_->exhausted();
+  return candidate_count() == 0 && result_->exhausted();
 }
 
 }  // namespace rime

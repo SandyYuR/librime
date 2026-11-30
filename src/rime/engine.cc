@@ -28,6 +28,8 @@
 
 namespace rime {
 
+static constexpr const char* kSingleFirstOption = "_single_first";
+
 struct Condition {
   enum Type { kOption, kAllOf, kAnyOf, kNoneOf } type = kOption;
   string option_name;
@@ -216,6 +218,10 @@ bool ConcreteEngine::ProcessKey(const KeyEvent& key_event, bool synthetic) {
 void ConcreteEngine::OnContextUpdate(Context* ctx) {
   if (!ctx)
     return;
+  // "Single characters first" lasts for one composition only.
+  if (!ctx->IsComposing() && ctx->get_option(kSingleFirstOption)) {
+    ctx->set_option(kSingleFirstOption, false);
+  }
   Compose(ctx);
 }
 
@@ -327,6 +333,9 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
         menu->AddFilter(entry.component.get());
       }
     }
+    // Reorder the final displayed candidates without changing the source
+    // history observed by schema filters (notably uniquifier).
+    menu->set_single_first(context_->get_option(kSingleFirstOption));
     segment.status = Segment::kGuess;
     segment.menu = menu;
     segment.selected_index = 0;

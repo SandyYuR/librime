@@ -8,7 +8,10 @@
 //    algebra also spells as the selected label (en/eng fuzzy: tab "shen" must
 //    keep "sheng"), while syllables that merely share the same key (tab "pi"
 //    must not keep "qi"/"ri") are still dropped;
-//  * single-letter abbreviation tabs and the raw-key tab stay at the end.
+//  * single-letter abbreviation tabs and the raw-key tab stay at the end;
+//  * letter-key input (26-key, and merged-letter 14/18-key layouts) gets tabs
+//    too, spelled by the typed keys only;
+//  * the "single characters first" option reorders the candidates.
 //
 #include <gtest/gtest.h>
 #include <rime_api.h>
@@ -16,6 +19,7 @@
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
 #include <rime/dict/table.h>
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -235,6 +239,16 @@ class Session {
       api_->process_key(session_, static_cast<unsigned char>(key), 0);
   }
 
+  void SetOption(const char* name, bool value) {
+    api_->set_option(session_, name, value ? True : False);
+  }
+
+  bool GetOption(const char* name) {
+    return api_->get_option(session_, name) != False;
+  }
+
+  void ClearComposition() { api_->clear_composition(session_); }
+
   std::vector<Tab> Tabs(size_t position = 0) {
     std::vector<Tab> tabs;
     char** labels = nullptr;
@@ -252,6 +266,33 @@ class Session {
 
   bool SelectTab(size_t position, const std::string& label, size_t span) {
     return api_->select_tab(session_, position, label.c_str(), span);
+  }
+
+  bool ChangePage(int backward) {
+    return api_->change_page(session_, backward) != False;
+  }
+
+  std::vector<std::string> AllCandidates() {
+    std::vector<std::string> result;
+    RimeCandidateListIterator iterator{};
+    if (api_->candidate_list_begin(session_, &iterator)) {
+      while (api_->candidate_list_next(&iterator)) {
+        if (iterator.candidate.text)
+          result.emplace_back(iterator.candidate.text);
+      }
+      api_->candidate_list_end(&iterator);
+    }
+    return result;
+  }
+
+  // Whether the current page is the last one, as the menu reports it.
+  bool IsLastPage() {
+    bool last = true;
+    RIME_STRUCT(RimeContext, ctx);
+    if (api_->get_context(session_, &ctx))
+      last = ctx.menu.is_last_page != False;
+    api_->free_context(&ctx);
+    return last;
   }
 
   bool SelectCandidate(const std::string& text) {
@@ -541,11 +582,132 @@ TEST(ScriptTranslatorTab, SchemaWithoutFuzzyRulesIsUnchanged) {
   EXPECT_EQ(std::string::npos, candidates.find("生")) << candidates;
 }
 
-// Letter-key (26-key) input is exact, so it gets no syllable tabs at all: the
-// bar only helps digit-key input, where several syllables share one key.  The
-// fuzzy spelling still takes part in translation, so "shen" keeps 生 although
-// its canonical spelling is "sheng".
-TEST(ScriptTranslatorTab, LetterInputHasNoTabs) {
+// Letter-key input gets syllable tabs, spelled by the typed keys only: with
+// the identity layout mapping (26-key) the fuzzy-only "sheng" label is not
+// offered for "shen", while translation still keeps 生 through the fuzzy
+// spelling.
+TEST(ScriptTranslatorTab, LetterInputOffersLiteralTabsOnly) {
+  std::ofstream("tab_letter_test.schema.yaml") << R"YAML(# encoding: utf-8
+schema:
+  schema_id: tab_letter_test
+  name: tab letter test
+  version: "1"
+engine:
+  processors: [speller]
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz"
+  algebra:
+    - derive/(e)ng(.*)$/$1n$2/
+    - derive/(e)n([^g].*)?$/$1ng$2/
+    - xlit/abcdefghijklmnopqrstuvwxyz/abcdefghijklmnopqrstuvwxyz/
+translator:
+  dictionary: dictionary_tab_test
+menu:
+  page_size: 20
+)YAML";
+  BuildDictionary("tab_letter_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_letter_test");
+  session.Type("shen");
+
+  const std::string tabs = Describe(session.Tabs());
+  EXPECT_NE(std::string::npos, tabs.find("shen:4")) << tabs;
+  EXPECT_EQ(std::string::npos, tabs.find("sheng:")) << tabs;
+  EXPECT_EQ("shen", session.Preedit());
+
+  std::string candidates = session.Candidates();
+  EXPECT_NE(std::string::npos, candidates.find("沈")) << candidates;
+  EXPECT_NE(std::string::npos, candidates.find("生")) << candidates;
+}
+
+// 18-key style layout: several letters share one key (e and w are typed w, n
+// and b are typed b). The typed keys of "shen" are "shwb"; the fuzzy-only
+// "sheng" is not offered, the literal "shen" is.
+TEST(ScriptTranslatorTab, MergedLetterKeysOfferLiteralTabsOnly) {
+  std::ofstream("tab_merged_test.schema.yaml") << R"YAML(# encoding: utf-8
+schema:
+  schema_id: tab_merged_test
+  name: tab merged test
+  version: "1"
+engine:
+  processors: [speller]
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz"
+  algebra:
+    - derive/(e)ng(.*)$/$1n$2/
+    - derive/(e)n([^g].*)?$/$1ng$2/
+    - xlit/qwertyuiopasdfghjklzxcvbnm/qwwrryuiipassffhjjlzxxvbbm/
+translator:
+  dictionary: dictionary_tab_test
+menu:
+  page_size: 20
+)YAML";
+  BuildDictionary("tab_merged_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_merged_test");
+  session.Type("shwb");
+
+  const std::string tabs = Describe(session.Tabs());
+  EXPECT_NE(std::string::npos, tabs.find("shen:4")) << tabs;
+  EXPECT_EQ(std::string::npos, tabs.find("sheng:")) << tabs;
+}
+
+// Spelling algebra that tags every spelling with a trailing tone digit and
+// derives the plain spelling back at the end (Wanxiang does this). The plain
+// spelling is the syllable's own, so "shen" is still offered for typing shen,
+// while the en/eng fuzzy spelling does not bring "sheng" in.
+TEST(ScriptTranslatorTab, ToneDigitRoundTripOffersLiteralTabsOnly) {
+  std::ofstream("tab_tonedigit_test.schema.yaml") << R"YAML(# encoding: utf-8
+schema:
+  schema_id: tab_tonedigit_test
+  name: tab tone digit test
+  version: "1"
+engine:
+  processors: [speller]
+  segmentors: [abc_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxyz"
+  algebra:
+    - derive/(e)ng(.*)$/$1n$2/
+    - derive/(e)n([^g].*)?$/$1ng$2/
+    - xform/^([a-z]+)$/${1}0/
+    - derive/^(.*)\d$/$1/
+translator:
+  dictionary: dictionary_tab_test
+menu:
+  page_size: 20
+)YAML";
+  BuildDictionary("tab_tonedigit_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_tonedigit_test");
+  session.Type("shen");
+
+  const std::string tabs = Describe(session.Tabs());
+  EXPECT_NE(std::string::npos, tabs.find("shen:4")) << tabs;
+  EXPECT_EQ(std::string::npos, tabs.find("sheng:")) << tabs;
+}
+
+// Number of UTF-8 code points in a candidate text.
+size_t CharacterCount(const std::string& text) {
+  size_t count = 0;
+  for (unsigned char byte : text) {
+    if ((byte & 0xC0) != 0x80)
+      ++count;
+  }
+  return count;
+}
+
+// A complete letter spelling needs no invented one-key abbreviation. Only
+// offer the syllable labels justified by the schema's actual spelling graph.
+TEST(ScriptTranslatorTab, LetterInputDoesNotInventAbbreviation) {
   std::ofstream("tab_letter_test.schema.yaml") << R"YAML(# encoding: utf-8
 schema:
   schema_id: tab_letter_test
@@ -569,15 +731,93 @@ menu:
 
   Session session;
   session.Open("tab_letter_test");
-  session.Type("shen");
+  session.Type("sheng");
+  EXPECT_EQ("sheng:5", Describe(session.Tabs()));
+  const auto before = session.AllCandidates();
+  ASSERT_FALSE(before.empty());
+  ASSERT_TRUE(session.SelectTab(0, "sheng", 5));
+  EXPECT_EQ("sheng", session.Preedit());
+  EXPECT_EQ(before, session.AllCandidates());
+}
 
-  // No syllable tabs on letter input, not even the fuzzy-only "sheng" label.
-  EXPECT_TRUE(session.Tabs().empty()) << Describe(session.Tabs());
-  EXPECT_EQ("shen", session.Preedit());
+TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
+  std::string schema = kPlainSchema;
+  schema.replace(schema.find("page_size: 20"),
+                 std::string("page_size: 20").size(), "page_size: 2");
+  std::ofstream("tab_plain_test.schema.yaml") << schema;
+  BuildDictionary("tab_plain_test.schema.yaml");
 
-  std::string candidates = session.Candidates();
-  EXPECT_NE(std::string::npos, candidates.find("沈")) << candidates;
-  EXPECT_NE(std::string::npos, candidates.find("生")) << candidates;
+  auto check_order = [](const std::string& candidates, bool* seen_word) {
+    size_t start = 0;
+    while (start <= candidates.size()) {
+      size_t end = candidates.find('|', start);
+      if (end == std::string::npos)
+        end = candidates.size();
+      const std::string text = candidates.substr(start, end - start);
+      if (CharacterCount(text) > 1) {
+        *seen_word = true;
+      } else if (*seen_word) {
+        ADD_FAILURE() << "single character after a word: " << candidates;
+        break;
+      }
+      start = end + 1;
+    }
+  };
+
+  Session first_page;
+  first_page.Open("tab_plain_test");
+  first_page.Type(kShenXiao);
+
+  const std::string before = first_page.Candidates();
+  ASSERT_FALSE(before.empty());
+  first_page.SetOption("_single_first", true);
+  const std::string after = first_page.Candidates();
+  ASSERT_FALSE(after.empty());
+  bool first_seen_word = false;
+  check_order(after, &first_seen_word);
+
+  // Turning the option off restores the original order.
+  first_page.SetOption("_single_first", false);
+  EXPECT_EQ(before, first_page.Candidates());
+
+  // Page through the rest of the stream: later pages are asked for after the
+  // first one has been shown, and they may not put a word above a single
+  // character either. A page may be short, so keep turning while there is one.
+  Session paged;
+  paged.Open("tab_plain_test");
+  paged.Type(kShenXiao);
+  paged.SetOption("_single_first", true);
+  bool seen_word = false;
+  std::string page = paged.Candidates();
+  check_order(page, &seen_word);
+  size_t pages = 1;
+  for (; pages < 20 && !paged.IsLastPage(); ++pages) {
+    ASSERT_TRUE(paged.ChangePage(0)) << page;  // false = forward
+    page = paged.Candidates();
+    ASSERT_FALSE(page.empty());
+    check_order(page, &seen_word);
+  }
+  EXPECT_GT(pages, 1u);
+  EXPECT_TRUE(paged.IsLastPage());
+  auto expected = first_page.AllCandidates();
+  auto actual = paged.AllCandidates();
+  std::sort(expected.begin(), expected.end());
+  std::sort(actual.begin(), actual.end());
+  EXPECT_EQ(expected, actual);
+}
+
+// The option lasts for one composition only.
+TEST(ScriptTranslatorTab, SingleFirstOptionResetsWhenCompositionEnds) {
+  std::ofstream("tab_plain_test.schema.yaml") << kPlainSchema;
+  BuildDictionary("tab_plain_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_plain_test");
+  session.Type(kShen);
+  session.SetOption("_single_first", true);
+  ASSERT_TRUE(session.GetOption("_single_first"));
+  session.ClearComposition();
+  EXPECT_FALSE(session.GetOption("_single_first"));
 }
 
 TEST(ScriptTranslatorTab, TransformationBeforeDerivationDoesNotInventRelation) {
@@ -677,15 +917,16 @@ TEST(ScriptTranslatorTab, DerivedRelationMatchesCompletionEdge) {
   EXPECT_NE(std::string::npos, candidates.find("生")) << candidates;
 }
 
-TEST(ScriptTranslatorTab, MixedInputShowsTabsOnlyForDigitSyllables) {
+TEST(ScriptTranslatorTab, MixedInputShowsTabsForDigitAndLetterSyllables) {
   std::ofstream("tab_mixed_test.schema.yaml") << kMixedSchema;
   BuildDictionary("tab_mixed_test.schema.yaml", "dictionary_tab_mixed_test");
 
   Session session;
   session.Open("tab_mixed_test");
   session.Type("shen9826");
-  // Position 0 is a letter syllable: its keys are exact, so the bar is hidden.
-  EXPECT_TRUE(session.Tabs(0).empty());
+  // Position 0 is a letter syllable: it gets tabs too.
+  EXPECT_NE(std::string::npos, Describe(session.Tabs(0)).find("shen:4"))
+      << Describe(session.Tabs(0));
   // Position 4 starts the digit syllable 9826, which does need disambiguation.
   const auto digit_tabs = session.Tabs(4);
   ASSERT_FALSE(digit_tabs.empty());
@@ -693,20 +934,21 @@ TEST(ScriptTranslatorTab, MixedInputShowsTabsOnlyForDigitSyllables) {
       << Describe(digit_tabs);
 }
 
-TEST(ScriptTranslatorTab, LetterSyllableHasNoTabsAfterDigitPrefix) {
+TEST(ScriptTranslatorTab, LetterSyllableHasTabsAfterDigitPrefix) {
   std::ofstream("tab_mixed_test.schema.yaml") << kMixedSchema;
   BuildDictionary("tab_mixed_test.schema.yaml", "dictionary_tab_mixed_test");
 
   Session session;
   session.Open("tab_mixed_test");
   session.Type("7436zhua");
-  // The digit prefix still offers syllable tabs; the letter syllable after it
-  // stays exact and therefore shows no tabs of its own.
+  // The digit prefix offers syllable tabs, and so does the letter syllable
+  // after it. The mixed schema's algebra has no tone-digit round trip, so the
+  // letters come back as the typed initial rather than a whole syllable.
   const auto prefix_tabs = session.Tabs(0);
   ASSERT_FALSE(prefix_tabs.empty());
   EXPECT_NE(std::string::npos, Describe(prefix_tabs).find("shen:4"))
       << Describe(prefix_tabs);
-  EXPECT_TRUE(session.Tabs(4).empty());
+  EXPECT_FALSE(session.Tabs(4).empty()) << Describe(session.Tabs(4));
 }
 
 TEST(ScriptTranslatorTab, ConfirmedPrefixKeepsFollowingSyllableKind) {
@@ -741,9 +983,9 @@ TEST(ScriptTranslatorTab, ConfirmedPrefixKeepsFollowingSyllableKind) {
   EXPECT_NE(std::string::npos, digit_preedit.find("zhua")) << digit_preedit;
   EXPECT_NE(std::string::npos, digit_first.Candidates().find("转"))
       << digit_first.Candidates();
-  // Same cursor advance in the other direction: the remaining letters are
-  // exact, so the bar disappears even though the input starts with digits.
-  EXPECT_TRUE(digit_first.Tabs().empty());
+  // Same cursor advance in the other direction: the remaining letters get
+  // their own tabs.
+  EXPECT_FALSE(digit_first.Tabs().empty()) << Describe(digit_first.Tabs());
 }
 
 TEST(ScriptTranslatorTab, DelimiterDoesNotHideDigitSyllableTabs) {
@@ -758,8 +1000,8 @@ TEST(ScriptTranslatorTab, DelimiterDoesNotHideDigitSyllableTabs) {
   ASSERT_FALSE(digit_tabs.empty());
   EXPECT_NE(std::string::npos, Describe(digit_tabs).find("shen:"))
       << Describe(digit_tabs);
-  // The letters behind the delimiter stay exact, so their position has none.
-  EXPECT_TRUE(session.Tabs(5).empty());
+  // The letters behind the delimiter get their own tabs.
+  EXPECT_FALSE(session.Tabs(5).empty());
 }
 
 TEST(ScriptTranslatorTab, LeadingLetterDelimiterDoesNotHideDigitSyllableTabs) {
