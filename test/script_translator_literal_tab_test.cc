@@ -410,7 +410,7 @@ TEST(ScriptTranslatorLiteralBoundary,
   }
 }
 
-// Letter-key input gets no syllable tabs at all; the bar is digit-key only.
+// Without derive/fuzz, letter-key completion offers the matching syllables.
 // Completion still applies, so "zhua" reaches zhuan/zhuang.
 TEST(ScriptTranslatorLiteralBoundary, NonDigitPinyinOffersCompletionTabs) {
   constexpr const char* schema_id = "literal_pinyin_completion_boundary";
@@ -685,6 +685,56 @@ TEST(ScriptTranslatorLiteralTabRegression,
 }
 
 TEST(ScriptTranslatorLiteralTabRegression,
+     AlphabeticNumericSuffixRoundTripKeepsOriginalLiteralTabs) {
+  constexpr const char* id = "literal_alpha_numeric_suffix";
+  ASSERT_NO_FATAL_FAILURE(
+      BuildTabResources(id, "沈\tshen\t100\n生\tsheng\t100\n",
+                        "    - derive/eng$/en/\n"
+                        "    - xform/^([a-z]+)$/${1}10/\n"
+                        "    - derive/^([a-z]+)[0-9]+$/$1/\n",
+                        "abcdefghijklmnopqrstuvwxyz"));
+  LiteralTabSession session;
+  ASSERT_TRUE(session.Open(id));
+  session.Type("shen");
+  EXPECT_EQ((std::vector<std::string>{"shen:4"}),
+            FullSyllableTabs(session.Tabs()));
+  ASSERT_TRUE(session.SelectTab("shen", 4));
+  EXPECT_EQ((std::set<std::string>{"沈", "生"}), session.CandidateSet());
+}
+
+TEST(ScriptTranslatorLiteralTabRegression,
+     MergedLetterTabsDoNotInventUnselectableInitials) {
+  constexpr const char* id = "literal_alpha_initial_boundary";
+  ASSERT_NO_FATAL_FAILURE(BuildTabResources(
+      id, "七\tqi\t100\n", "    - xlit/q/p/\n", "abcdefghijklmnopqrstuvwxyz"));
+  LiteralTabSession session;
+  ASSERT_TRUE(session.Open(id));
+  session.Type("pi");
+  EXPECT_EQ("qi:2", DescribeTabs(session.Tabs()));
+  EXPECT_EQ((std::set<std::string>{"七"}), session.CandidateSet());
+  ASSERT_TRUE(session.SelectTab("qi", 2));
+  EXPECT_EQ((std::set<std::string>{"七"}), session.CandidateSet());
+}
+
+TEST(ScriptTranslatorLiteralTabRegression,
+     AlphabeticInitialWithoutLiteralTabKeepsRawKeyFallback) {
+  constexpr const char* id = "literal_alpha_raw_fallback";
+  ASSERT_NO_FATAL_FAILURE(
+      BuildTabResources(id, "波\tbo\t100\n", "    - derive/^qqq$/rrr/\n",
+                        "abcdefghijklmnopqrstuvwxyz", " '", true));
+  LiteralTabSession session;
+  ASSERT_TRUE(session.Open(id));
+  session.Type("b");
+  const auto tabs = session.Tabs();
+  ASSERT_EQ(1u, tabs.size());
+  EXPECT_EQ("b", tabs.front().label);
+  EXPECT_EQ(1u, tabs.front().span);
+  EXPECT_EQ(3, tabs.front().source);  // InputTabEntry::kRawInput
+  ASSERT_TRUE(session.SelectTab("b", 1));
+  EXPECT_EQ((std::set<std::string>{"波"}), session.CandidateSet());
+}
+
+TEST(ScriptTranslatorLiteralTabRegression,
      AlphabeticCompletionWithDeriveOffersTabs) {
   constexpr const char* id = "literal_alpha_completion_with_derive";
   ASSERT_NO_FATAL_FAILURE(BuildTabResources(
@@ -693,8 +743,12 @@ TEST(ScriptTranslatorLiteralTabRegression,
   LiteralTabSession session;
   ASSERT_TRUE(session.Open(id));
   session.Type("zhua");
-  // Letter-key input gets syllable tabs, and the candidates are unchanged.
-  EXPECT_FALSE(session.Tabs().empty());
+  // With derive/fuzz, completion is not a literal full syllable. Preserve
+  // the original raw-key fallback instead of inventing completion labels.
+  const auto tabs = session.Tabs();
+  ASSERT_EQ(1u, tabs.size());
+  EXPECT_EQ("z:1", DescribeTabs(tabs));
+  EXPECT_EQ(3, tabs.front().source);  // InputTabEntry::kRawInput
   EXPECT_EQ((std::set<std::string>{"转", "装"}), session.CandidateSet());
 }
 

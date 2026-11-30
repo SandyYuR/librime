@@ -19,6 +19,7 @@
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
 #include <rime/dict/table.h>
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -269,6 +270,19 @@ class Session {
 
   bool ChangePage(int backward) {
     return api_->change_page(session_, backward) != False;
+  }
+
+  std::vector<std::string> AllCandidates() {
+    std::vector<std::string> result;
+    RimeCandidateListIterator iterator{};
+    if (api_->candidate_list_begin(session_, &iterator)) {
+      while (api_->candidate_list_next(&iterator)) {
+        if (iterator.candidate.text)
+          result.emplace_back(iterator.candidate.text);
+      }
+      api_->candidate_list_end(&iterator);
+    }
+    return result;
   }
 
   // Whether the current page is the last one, as the menu reports it.
@@ -691,17 +705,9 @@ size_t CharacterCount(const std::string& text) {
   return count;
 }
 
-// "Single characters first" only reorders: once a word has been listed, no
-// single character may follow it.
-//
-// Candidates are displayed a page at a time. The first page is asked for once
-// the option is on; later pages are asked for after the first page has been
-// shown, and they still may not put a word above a single character.
-// A whole letter-pinyin input on the same schema: the bar is ordered like the
-// digit keypad (longest syllable first, alphabetical within a span) and the
-// one-key abbreviation of the typed initial still comes last, before the raw
-// key tab it used to be mixed with.
-TEST(ScriptTranslatorTab, LetterInputOrdersTabsAndKeepsAbbreviationLast) {
+// A complete letter spelling needs no invented one-key abbreviation. Only
+// offer the syllable labels justified by the schema's actual spelling graph.
+TEST(ScriptTranslatorTab, LetterInputDoesNotInventAbbreviation) {
   std::ofstream("tab_letter_test.schema.yaml") << R"YAML(# encoding: utf-8
 schema:
   schema_id: tab_letter_test
@@ -715,7 +721,7 @@ speller:
   alphabet: "abcdefghijklmnopqrstuvwxyz"
   algebra:
     - derive/(e)ng(.*)$/$1n$2/
-    - derive/(e)n([^g].*)?$/$1g$2/
+    - derive/(e)n([^g].*)?$/$1ng$2/
 translator:
   dictionary: dictionary_tab_test
 menu:
@@ -726,24 +732,22 @@ menu:
   Session session;
   session.Open("tab_letter_test");
   session.Type("sheng");
-  EXPECT_EQ(Describe(session.Tabs()), std::string("sheng:5|s:1"));
-
-  // The one-key tab stands for the syllables starting with it, as the tone
-  // digits do on a keypad: choosing "s" accepts it and the bar moves on to the
-  // rest of the input instead of disappearing.
-  EXPECT_TRUE(session.SelectTab(0, "s", 1));
+  EXPECT_EQ("sheng:5", Describe(session.Tabs()));
+  const auto before = session.AllCandidates();
+  ASSERT_FALSE(before.empty());
+  ASSERT_TRUE(session.SelectTab(0, "sheng", 5));
   EXPECT_EQ("sheng", session.Preedit());
-  const std::string after = Describe(session.Tabs());
-  EXPECT_FALSE(after.empty())
-      << "the bar keeps offering tabs after a selection";
+  EXPECT_EQ(before, session.AllCandidates());
 }
 
 TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
-  std::ofstream("tab_plain_test.schema.yaml") << kPlainSchema;
+  std::string schema = kPlainSchema;
+  schema.replace(schema.find("page_size: 20"),
+                 std::string("page_size: 20").size(), "page_size: 2");
+  std::ofstream("tab_plain_test.schema.yaml") << schema;
   BuildDictionary("tab_plain_test.schema.yaml");
 
-  auto check_order = [](const std::string& candidates) {
-    bool seen_word = false;
+  auto check_order = [](const std::string& candidates, bool* seen_word) {
     size_t start = 0;
     while (start <= candidates.size()) {
       size_t end = candidates.find('|', start);
@@ -751,8 +755,8 @@ TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
         end = candidates.size();
       const std::string text = candidates.substr(start, end - start);
       if (CharacterCount(text) > 1) {
-        seen_word = true;
-      } else if (seen_word) {
+        *seen_word = true;
+      } else if (*seen_word) {
         ADD_FAILURE() << "single character after a word: " << candidates;
         break;
       }
@@ -769,7 +773,8 @@ TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
   first_page.SetOption("_single_first", true);
   const std::string after = first_page.Candidates();
   ASSERT_FALSE(after.empty());
-  check_order(after);
+  bool first_seen_word = false;
+  check_order(after, &first_seen_word);
 
   // Turning the option off restores the original order.
   first_page.SetOption("_single_first", false);
@@ -782,13 +787,23 @@ TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
   paged.Open("tab_plain_test");
   paged.Type(kShenXiao);
   paged.SetOption("_single_first", true);
+  bool seen_word = false;
   std::string page = paged.Candidates();
-  for (int i = 0; i < 20 && !paged.IsLastPage(); ++i) {
-    ASSERT_TRUE(paged.ChangePage(1)) << page;
+  check_order(page, &seen_word);
+  size_t pages = 1;
+  for (; pages < 20 && !paged.IsLastPage(); ++pages) {
+    ASSERT_TRUE(paged.ChangePage(0)) << page;  // false = forward
     page = paged.Candidates();
     ASSERT_FALSE(page.empty());
-    check_order(page);
+    check_order(page, &seen_word);
   }
+  EXPECT_GT(pages, 1u);
+  EXPECT_TRUE(paged.IsLastPage());
+  auto expected = first_page.AllCandidates();
+  auto actual = paged.AllCandidates();
+  std::sort(expected.begin(), expected.end());
+  std::sort(actual.begin(), actual.end());
+  EXPECT_EQ(expected, actual);
 }
 
 // The option lasts for one composition only.

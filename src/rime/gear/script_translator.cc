@@ -86,16 +86,12 @@ static string NormalizeT9TabLabel(const string& label);
 // alone cannot establish which syllable label a branch actually derives.
 // Spelling algebra often tags a syllable with a trailing tone digit and then
 // derives the same spelling without it (sf0 -> sf). That is the syllable's own
-// spelling, not a phonetic variant. Only one tone digit is stripped: further
-// digits are part of the spelling.
-static string StripToneDigit(const string& text,
-                             bool* tone_digit = nullptr) {
-  const size_t end = text.size();
-  const bool has_tone_digit =
-      end > 0 && std::isdigit(static_cast<unsigned char>(text[end - 1]));
-  if (tone_digit)
-    *tone_digit = has_tone_digit;
-  return has_tone_digit ? text.substr(0, end - 1) : text;
+// spelling, not a phonetic variant.
+static string StripTrailingDigits(const string& text) {
+  size_t end = text.size();
+  while (end > 0 && std::isdigit(static_cast<unsigned char>(text[end - 1])))
+    --end;
+  return text.substr(0, end);
 }
 
 class FuzzySpellingProjection : public Projection {
@@ -154,7 +150,7 @@ class FuzzySpellingProjection : public Projection {
                 (NormalizeT9TabLabel(key) ==
                      NormalizeT9TabLabel(spelling.str) ||
                  (letter_input &&
-                  StripToneDigit(key) == spelling.str))))) {
+                  StripTrailingDigits(key) == spelling.str))))) {
             next.insert(spelling.str);
           }
         }
@@ -169,23 +165,6 @@ class FuzzySpellingProjection : public Projection {
         return true;
     }
     return false;
-  }
-
-  // True when the keys of the input edge spell the label as the syllable's own
-  // spelling with its tone digit, the way the keypad types kanji: "sf4" is the
-  // fourth tone of "si" or "shi" and "shi4" is the first of "shi". Tone digits
-  // themselves need this, so it does not depend on letter input.
-  bool SpellsToneDigitLiteral(const string& syllable,
-                              const string& label,
-                              const set<int>& matched_spellings,
-                              Prism& prism) {
-    bool has_tone_digit;
-    string key = StripToneDigit(label, &has_tone_digit);
-    // A bare tone digit ("4", or the "0" neutral tone) carries no letters and
-    // is never a tab of its own.
-    if (!has_tone_digit || key.empty())
-      return false;
-    return SpellsLiterally(syllable, matched_spellings, prism);
   }
 
   bool Matches(const string& syllable,
@@ -789,23 +768,6 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
     return graph;
   };
 
-  string typed;
-  for (size_t i = start_pos; i < input.length(); ++i) {
-    if (delimiters().find(input[i]) == string::npos)
-      typed.push_back(input[i]);
-  }
-
-  // A syllable whose own spelling the typed keys spell exactly, either as is
-  // or with just its tone digit added.
-  auto keep_literal_syllable = [&](const string& decoded,
-                                   const set<int>& typed_spellings) {
-    return literal->SpellsLiterally(decoded, typed_spellings, *dict_->prism(),
-                                    letter_input) ||
-           (letter_input &&
-            literal->SpellsToneDigitLiteral(decoded, typed, typed_spellings,
-                                            *dict_->prism()));
-  };
-
   auto has_literal_complete_edge = [&](ScriptSyllabifier& graph) {
     auto it = graph.syllable_graph().edges.find(start_pos);
     if (it == graph.syllable_graph().edges.end())
@@ -816,6 +778,11 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
     // Completion and fuzzy edges also reach the end of the input. Only a
     // syllable spelled literally by the typed keys makes the normal pruned
     // graph authoritative; otherwise the bar keeps the literal dead ends.
+    string typed;
+    for (size_t i = start_pos; i < input.length(); ++i) {
+      if (delimiters().find(input[i]) == string::npos)
+        typed.push_back(input[i]);
+    }
     set<int> typed_spellings;
     if (literal) {
       typed_spellings = graph.MatchLiteralSpellings(start_pos, input.length(),
@@ -826,7 +793,8 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
       if (decoded.empty())
         continue;
       const bool spelled =
-          literal ? keep_literal_syllable(decoded, typed_spellings)
+          literal ? literal->SpellsLiterally(decoded, typed_spellings,
+                                             *dict_->prism(), letter_input)
                   : LabelSpelledByKeys(decoded, typed, xlit_reverse);
       if (spelled)
         return true;
@@ -867,7 +835,9 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
         single_code.push_back(syllable_id);
         vector<string> decoded;
         if (dict_->Decode(single_code, &decoded) && !decoded.empty()) {
-          if (literal && !keep_literal_syllable(decoded[0], typed_spellings))
+          if (literal &&
+              !literal->SpellsLiterally(decoded[0], typed_spellings,
+                                        *dict_->prism(), letter_input))
             continue;
           string label = literal ? NormalizeT9TabLabel(decoded[0])
                                  : NormalizeTabLabel(decoded[0]);
@@ -884,17 +854,6 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
         }
       }
     }
-  }
-
-  // 简拼: a one-key label may stand for the syllables that start with that
-  // key, as the tone digits do on a digit keypad ("4" is the fourth tone of
-  // si/shi, "7" is the first of qi/ri). Digit keyboards get these from the
-  // xlit branch below; letter keys have no key-to-letters table, so the typed
-  // key itself stands for the syllables starting with it.
-  if (letter_input && !has_single_span &&
-      !seen.count(string(1, first_input_char))) {
-    tabs->emplace_back(InputTabEntry{string(1, first_input_char), 1,
-                                     InputTabEntry::kSyllable});
   }
 
   // Longest syllables first (e.g. "sheng" before "shen" before "she"), and
@@ -922,6 +881,14 @@ void ScriptTranslator::CollectSyllableTabs(size_t start_pos,
       tabs->emplace_back(
           InputTabEntry{first_char, 1, InputTabEntry::kRawInput});
     }
+  }
+
+  // Letter input that yields no syllable tab (a lone "b": the key only spells
+  // an initial, never a whole syllable) still shows the typed key itself, so
+  // the bar is not empty. Digit keys already get their raw-key tab above.
+  if (letter_input && tabs->size() == first_syllable_tab) {
+    tabs->emplace_back(InputTabEntry{string(1, first_input_char), 1,
+                                     InputTabEntry::kRawInput});
   }
 }
 
@@ -1169,9 +1136,6 @@ void ScriptSyllabifier::ApplyTabConstraints(
         string decoded = DecodeSyllableId(dict, syl_it->first);
         string decoded_base =
             normalize_t9 ? NormalizeT9TabLabel(decoded) : StripTones(decoded);
-        // Below the tone mark, so "shēng" is kept by the tab "shen" although
-        // its undecoded spelling carries a tone character.
-        const string decoded_bare = StripTones(decoded);
         bool keep = false;
 
         if (is_single_char) {
@@ -1183,9 +1147,7 @@ void ScriptSyllabifier::ApplyTabConstraints(
         } else {
           // Full syllable: tone-insensitive match, plus syllables that the
           // schema's fuzzy-spelling rules also spell as the selected label.
-          // The tone mark is checked apart from the letter case, so a schema
-          // that keeps case in its labels ("Shen") still matches "shēng".
-          if (decoded_base == label_base || decoded_bare == label_base ||
+          if (decoded_base == label_base ||
               FuzzySpellingMatches(fuzzy, decoded, label_base,
                                    syl_it->second.type == kCompletion
                                        ? completion_spellings

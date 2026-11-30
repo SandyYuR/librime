@@ -12,7 +12,6 @@
 #include <rime/dict/dictionary.h>
 #include <rime/config/config_types.h>
 #include <rime/engine.h>
-#include <rime/gear/single_char_filter.h>
 #include <rime/filter.h>
 #include <rime/formatter.h>
 #include <rime/key_event.h>
@@ -28,6 +27,8 @@
 #include <rime/translator.h>
 
 namespace rime {
+
+static constexpr const char* kSingleFirstOption = "_single_first";
 
 struct Condition {
   enum Type { kOption, kAllOf, kAnyOf, kNoneOf } type = kOption;
@@ -138,8 +139,6 @@ class ConcreteEngine : public Engine {
   vector<ComponentEntry<Segmentor>> segmentors_;
   vector<ComponentEntry<Translator>> translators_;
   vector<ComponentEntry<Filter>> filters_;
-  // Built in, not listed by a schema; see SingleFirstFilter.
-  an<Filter> single_first_filter_;
   vector<of<Formatter>> formatters_;
   vector<of<Processor>> post_processors_;
   an<Switcher> switcher_;
@@ -220,9 +219,8 @@ void ConcreteEngine::OnContextUpdate(Context* ctx) {
   if (!ctx)
     return;
   // "Single characters first" lasts for one composition only.
-  if (!ctx->IsComposing() &&
-      ctx->get_option(SingleFirstFilter::kSingleFirstOption)) {
-    ctx->set_option(SingleFirstFilter::kSingleFirstOption, false);
+  if (!ctx->IsComposing() && ctx->get_option(kSingleFirstOption)) {
+    ctx->set_option(kSingleFirstOption, false);
   }
   Compose(ctx);
 }
@@ -335,11 +333,9 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
         menu->AddFilter(entry.component.get());
       }
     }
-    // Reorder last, so it applies to what the schema's filters produced.
-    if (single_first_filter_ &&
-        context_->get_option(SingleFirstFilter::kSingleFirstOption)) {
-      menu->AddFilter(single_first_filter_.get());
-    }
+    // Reorder the final displayed candidates without changing the source
+    // history observed by schema filters (notably uniquifier).
+    menu->set_single_first(context_->get_option(kSingleFirstOption));
     segment.status = Segment::kGuess;
     segment.menu = menu;
     segment.selected_index = 0;
@@ -592,7 +588,6 @@ void ConcreteEngine::InitializeComponents() {
   segmentors_.clear();
   translators_.clear();
   filters_.clear();
-  single_first_filter_ = New<SingleFirstFilter>(Ticket(this));
   formatters_.clear();
   post_processors_.clear();
 
