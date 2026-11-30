@@ -412,7 +412,7 @@ TEST(ScriptTranslatorLiteralBoundary,
 
 // Letter-key input gets no syllable tabs at all; the bar is digit-key only.
 // Completion still applies, so "zhua" reaches zhuan/zhuang.
-TEST(ScriptTranslatorLiteralBoundary, NonDigitPinyinHasNoTabs) {
+TEST(ScriptTranslatorLiteralBoundary, NonDigitPinyinOffersCompletionTabs) {
   constexpr const char* schema_id = "literal_pinyin_completion_boundary";
   ASSERT_NO_FATAL_FAILURE(BuildLiteralBoundaryResources(
       schema_id, "abcdefghijklmnopqrstuvwxyz", "", true));
@@ -420,8 +420,14 @@ TEST(ScriptTranslatorLiteralBoundary, NonDigitPinyinHasNoTabs) {
   ASSERT_TRUE(session.Open(schema_id));
   session.Type("zhua");
 
+  // Letter-key input gets syllable tabs too: the typed letters are completed
+  // to the syllables they begin.
   const auto tabs = session.Tabs();
-  EXPECT_TRUE(tabs.empty()) << DescribeTabs(tabs);
+  EXPECT_FALSE(tabs.empty());
+  EXPECT_NE(std::string::npos, DescribeTabs(tabs).find("zhuan"))
+      << DescribeTabs(tabs);
+  EXPECT_NE(std::string::npos, DescribeTabs(tabs).find("zhuang"))
+      << DescribeTabs(tabs);
   const auto candidates = session.Candidates();
   for (const auto* expected : {"转", "装"}) {
     EXPECT_NE(candidates.end(),
@@ -679,7 +685,7 @@ TEST(ScriptTranslatorLiteralTabRegression,
 }
 
 TEST(ScriptTranslatorLiteralTabRegression,
-     AlphabeticCompletionWithDeriveHasNoTabs) {
+     AlphabeticCompletionWithDeriveOffersTabs) {
   constexpr const char* id = "literal_alpha_completion_with_derive";
   ASSERT_NO_FATAL_FAILURE(BuildTabResources(
       id, "转\tzhuan\t100\n装\tzhuang\t100\n", "    - derive/^qqq$/rrr/\n",
@@ -687,8 +693,8 @@ TEST(ScriptTranslatorLiteralTabRegression,
   LiteralTabSession session;
   ASSERT_TRUE(session.Open(id));
   session.Type("zhua");
-  // Letter-key input is exact, so it gets no syllable tabs.
-  EXPECT_TRUE(session.Tabs().empty());
+  // Letter-key input gets syllable tabs, and the candidates are unchanged.
+  EXPECT_FALSE(session.Tabs().empty());
   EXPECT_EQ((std::set<std::string>{"转", "装"}), session.CandidateSet());
 }
 
