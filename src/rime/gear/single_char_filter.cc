@@ -55,11 +55,92 @@ bool SingleCharFirstTranslation::Rearrange() {
   return !cache_.empty();
 }
 
+// Single characters first, then words, over the whole candidate stream.
+//
+// Nothing is read when the translation is created. A candidate is produced on
+// demand: if a single character is waiting it is next, otherwise the source is
+// read forward until one turns up, and the words passed over on the way are
+// held back. Only when the source is exhausted do the held-back words follow,
+// in their original order. Each group keeps its original order, and the cost
+// grows with how far the user pages, not with the length of the list.
+class SingleFirstTranslation : public Translation {
+ public:
+  explicit SingleFirstTranslation(an<Translation> translation)
+      : translation_(translation) {
+    set_exhausted(!translation_ || translation_->exhausted());
+  }
+
+  virtual bool Next();
+  virtual an<Candidate> Peek();
+
+ private:
+  // Makes sure `ready_` holds the candidate that comes next, if there is one.
+  void Fill();
+
+  an<Translation> translation_;
+  an<Candidate> ready_;
+  CandidateQueue words_;
+};
+
+void SingleFirstTranslation::Fill() {
+  if (ready_) {
+    return;
+  }
+  while (translation_ && !translation_->exhausted()) {
+    auto cand = translation_->Peek();
+    translation_->Next();
+    if (!cand) {
+      continue;
+    }
+    if (unistrlen(cand->text()) == 1) {
+      ready_ = cand;
+      return;
+    }
+    words_.push_back(cand);
+  }
+  if (!words_.empty()) {
+    ready_ = words_.front();
+    words_.pop_front();
+  }
+}
+
+an<Candidate> SingleFirstTranslation::Peek() {
+  if (exhausted()) {
+    return nullptr;
+  }
+  Fill();
+  if (!ready_) {
+    set_exhausted(true);
+  }
+  return ready_;
+}
+
+bool SingleFirstTranslation::Next() {
+  if (exhausted()) {
+    return false;
+  }
+  Fill();
+  ready_.reset();
+  // The next candidate is found lazily; the stream is finished only when the
+  // source and the held-back words have both run out.
+  if ((!translation_ || translation_->exhausted()) && words_.empty()) {
+    set_exhausted(true);
+  }
+  return true;
+}
+
 SingleCharFilter::SingleCharFilter(const Ticket& ticket) : Filter(ticket) {}
 
 an<Translation> SingleCharFilter::Apply(an<Translation> translation,
                                         CandidateList*) {
   return New<SingleCharFirstTranslation>(translation);
+}
+
+SingleFirstFilter::SingleFirstFilter(const Ticket& ticket) : Filter(ticket) {}
+
+an<Translation> SingleFirstFilter::Apply(an<Translation> translation,
+                                         CandidateList*) {
+  return New<SingleFirstTranslation>(translation);
 }
 
 }  // namespace rime

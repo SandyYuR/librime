@@ -12,6 +12,7 @@
 #include <rime/dict/dictionary.h>
 #include <rime/config/config_types.h>
 #include <rime/engine.h>
+#include <rime/gear/single_char_filter.h>
 #include <rime/filter.h>
 #include <rime/formatter.h>
 #include <rime/key_event.h>
@@ -137,6 +138,8 @@ class ConcreteEngine : public Engine {
   vector<ComponentEntry<Segmentor>> segmentors_;
   vector<ComponentEntry<Translator>> translators_;
   vector<ComponentEntry<Filter>> filters_;
+  // Built in, not listed by a schema; see SingleFirstFilter.
+  an<Filter> single_first_filter_;
   vector<of<Formatter>> formatters_;
   vector<of<Processor>> post_processors_;
   an<Switcher> switcher_;
@@ -216,6 +219,11 @@ bool ConcreteEngine::ProcessKey(const KeyEvent& key_event, bool synthetic) {
 void ConcreteEngine::OnContextUpdate(Context* ctx) {
   if (!ctx)
     return;
+  // "Single characters first" lasts for one composition only.
+  if (!ctx->IsComposing() &&
+      ctx->get_option(SingleFirstFilter::kSingleFirstOption)) {
+    ctx->set_option(SingleFirstFilter::kSingleFirstOption, false);
+  }
   Compose(ctx);
 }
 
@@ -326,6 +334,11 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
       if (entry.enabled && entry.component->AppliesToSegment(&segment)) {
         menu->AddFilter(entry.component.get());
       }
+    }
+    // Reorder last, so it applies to what the schema's filters produced.
+    if (single_first_filter_ &&
+        context_->get_option(SingleFirstFilter::kSingleFirstOption)) {
+      menu->AddFilter(single_first_filter_.get());
     }
     segment.status = Segment::kGuess;
     segment.menu = menu;
@@ -579,6 +592,7 @@ void ConcreteEngine::InitializeComponents() {
   segmentors_.clear();
   translators_.clear();
   filters_.clear();
+  single_first_filter_ = New<SingleFirstFilter>(Ticket(this));
   formatters_.clear();
   post_processors_.clear();
 

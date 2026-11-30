@@ -238,6 +238,16 @@ class Session {
       api_->process_key(session_, static_cast<unsigned char>(key), 0);
   }
 
+  void SetOption(const char* name, bool value) {
+    api_->set_option(session_, name, value ? True : False);
+  }
+
+  bool GetOption(const char* name) {
+    return api_->get_option(session_, name) != False;
+  }
+
+  void ClearComposition() { api_->clear_composition(session_); }
+
   std::vector<Tab> Tabs(size_t position = 0) {
     std::vector<Tab> tabs;
     char** labels = nullptr;
@@ -655,6 +665,67 @@ menu:
   const std::string tabs = Describe(session.Tabs());
   EXPECT_NE(std::string::npos, tabs.find("shen:4")) << tabs;
   EXPECT_EQ(std::string::npos, tabs.find("sheng:")) << tabs;
+}
+
+// Number of UTF-8 code points in a candidate text.
+size_t CharacterCount(const std::string& text) {
+  size_t count = 0;
+  for (unsigned char byte : text) {
+    if ((byte & 0xC0) != 0x80)
+      ++count;
+  }
+  return count;
+}
+
+// "Single characters first" only reorders: once a word has been listed, no
+// single character may follow it.
+TEST(ScriptTranslatorTab, SingleFirstOptionPutsSingleCharactersFirst) {
+  std::ofstream("tab_plain_test.schema.yaml") << kPlainSchema;
+  BuildDictionary("tab_plain_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_plain_test");
+  session.Type(kShenXiao);
+  const std::string before = session.Candidates();
+  ASSERT_FALSE(before.empty());
+
+  session.SetOption("_single_first", true);
+  const std::string after = session.Candidates();
+  ASSERT_FALSE(after.empty());
+
+  bool seen_word = false;
+  size_t start = 0;
+  while (start <= after.size()) {
+    size_t end = after.find('|', start);
+    if (end == std::string::npos)
+      end = after.size();
+    const std::string text = after.substr(start, end - start);
+    if (CharacterCount(text) > 1) {
+      seen_word = true;
+    } else if (seen_word) {
+      ADD_FAILURE() << "single character after a word: " << after;
+      break;
+    }
+    start = end + 1;
+  }
+
+  // Turning the option off restores the original order.
+  session.SetOption("_single_first", false);
+  EXPECT_EQ(before, session.Candidates());
+}
+
+// The option lasts for one composition only.
+TEST(ScriptTranslatorTab, SingleFirstOptionResetsWhenCompositionEnds) {
+  std::ofstream("tab_plain_test.schema.yaml") << kPlainSchema;
+  BuildDictionary("tab_plain_test.schema.yaml");
+
+  Session session;
+  session.Open("tab_plain_test");
+  session.Type(kShen);
+  session.SetOption("_single_first", true);
+  ASSERT_TRUE(session.GetOption("_single_first"));
+  session.ClearComposition();
+  EXPECT_FALSE(session.GetOption("_single_first"));
 }
 
 TEST(ScriptTranslatorTab, TransformationBeforeDerivationDoesNotInventRelation) {
