@@ -37,21 +37,12 @@ class Menu {
 
   // CAVEAT: returns the number of candidates currently obtained,
   // rather than the total number of available candidates.
-  size_t candidate_count() const {
-    return single_first_ ? candidate_order_.size() : candidates_.size();
-  }
+  size_t candidate_count() const { return candidates_.size(); }
 
   bool empty() const;
 
-  // Set before preparing candidates. Keep source history in its original order
-  // for translators and filters; only the displayed indices are reordered.
-  void set_single_first(bool value) { single_first_ = value; }
-
  private:
   CandidateList candidates_;
-  vector<size_t> candidate_order_;
-  vector<size_t> deferred_words_;
-  bool single_first_ = false;
   an<MergedTranslation> merged_;
   an<Translation> result_;
 };

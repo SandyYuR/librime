@@ -18,7 +18,6 @@ endif()
 if(TARGET rime-test-engine)
   set(memory_test_src
     ${CMAKE_CURRENT_SOURCE_DIR}/commit_round_test.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/menu_single_first_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/memory_transaction_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/user_dict_manager_test.cc)
   list(REMOVE_ITEM rime_test_src ${memory_test_src})
